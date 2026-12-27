@@ -67,6 +67,8 @@ class SpiNorFlashModel:
             self._addr = (self._addr + 1) % self.size
             self.read_bytes_count += 1
             return val
+        if self._mode == "status":
+            return self._id_bytes[0] if self._id_bytes else 0x00
         if self._mode == "id":
             if self._id_idx < len(self._id_bytes):
                 val = self._id_bytes[self._id_idx]
@@ -76,6 +78,24 @@ class SpiNorFlashModel:
 
         self._cmd_buf.append(b)
         op = self._cmd_buf[0]
+        if op == 0x05 and len(self._cmd_buf) == 1:
+            # RDSR1: Status Register-1 = 0x00 (not busy / WIP=0)
+            self._mode = "status"
+            self._id_bytes = b"\x00"
+            self._id_idx = 0
+            return 0x00
+        if op == 0x35 and len(self._cmd_buf) == 1:
+            # RDSR2: Status Register-2 = 0x00
+            self._mode = "status"
+            self._id_bytes = b"\x00"
+            self._id_idx = 0
+            return 0x00
+        if op == 0x15 and len(self._cmd_buf) == 1:
+            # RDSR3: operator-reported W25Q32JV read 0x15 = 0x6060
+            self._mode = "status"
+            self._id_bytes = b"\x60"
+            self._id_idx = 0
+            return 0x00
         if op == 0x03 and len(self._cmd_buf) == 4:
             self._addr = (self._cmd_buf[1] << 16) | (self._cmd_buf[2] << 8) | self._cmd_buf[3]
             self._mode = "read"

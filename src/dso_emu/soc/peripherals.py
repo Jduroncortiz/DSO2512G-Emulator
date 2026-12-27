@@ -221,7 +221,8 @@ class LradcPeripheral(PeripheralDevice):
         if offset == 0x00:
             return ReadResult(self._regs.get(0x00, 0), "LRADC_CTRL", "S")
         if offset == 0x0C:
-            return ReadResult(0, "LRADC_DATA0", "SIMPLIFIED", "No physical battery/key voltage connected")
+            # SIMPLIFIED: nominal healthy battery ADC reading (~3.9 V / 0x32 of 0x3F)
+            return ReadResult(0x32, "LRADC_DATA0", "SIMPLIFIED", "Nominal healthy battery voltage model (0x32)")
         return ReadResult(self._regs.get(offset, 0), f"OFF_0x{offset:03X}", "I")
 
     def write(self, offset: int, size: int, value: int, pc: int) -> WriteResult:
