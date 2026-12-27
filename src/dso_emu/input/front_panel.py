@@ -61,10 +61,14 @@ class VirtualFrontPanel:
             self.latch_count += 1
 
     def pd_row_bits(self) -> int:
-        """Compute active PD11/PD12 row bits based on pressed keys and walking-zero columns."""
+        """Compute active PD11/PD12 row bits based on pressed keys and walking-zero columns.
+
+        `fe_shift_out()` shifts LOW BYTE FIRST (MSB first within each byte), then byte 1, then byte 2.
+        After 24 shifts, the column-drive byte sits in bits `[23:16]` of `latched_word`.
+        """
         if not self.pressed_codes:
             return 0
-        col_byte = self.latched_word & 0xFF
+        col_byte = (self.latched_word >> 16) & 0xFF
         rows = 0
         for code in self.pressed_codes:
             row = 1 if code <= 9 else 2

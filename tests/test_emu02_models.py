@@ -82,15 +82,21 @@ def test_front_panel_shift_chain_and_rows() -> None:
     assert panel.pd_row_bits() == 0x800  # idle detection via kp_any()
     assert panel.pe_bits() == 0x800
 
-    # Shift 24-bit word with low byte = 0xFE (bit 0 low -> key 2 active)
+    # Shift 24-bit word low-byte first, MSB first within each byte (matches fe_shift_out())
     word = 0x0000FE
-    for i in range(23, -1, -1):
-        d = 0x20000 if ((word >> i) & 1) else 0
-        panel.on_pd_write(d)           # CLK low
-        panel.on_pd_write(d | 0x80000) # CLK rising edge
-    panel.on_pd_write(0x40000)         # LATCH rising edge
-    assert panel.latched_word == 0xFE
+    for by in range(3):
+        b = (word >> (by * 8)) & 0xFF
+        for bit in range(8):
+            d = 0x20000 if (b & (0x80 >> bit)) else 0
+            panel.on_pd_write(d)            # CLK low
+            panel.on_pd_write(d | 0x80000)  # CLK rising edge
+    panel.on_pd_write(0x40000)              # LATCH rising edge
+    assert ((panel.latched_word >> 16) & 0xFF) == 0xFE
     assert panel.pd_row_bits() == 0x800
+
+    # Verify non-matching column bit keeps row inactive
+    panel.pressed_codes = {3}  # step 1 (bit 1 = 1 in 0xFE)
+    assert panel.pd_row_bits() == 0
 
 
 def test_fpga_burst_streams_signal_source() -> None:
