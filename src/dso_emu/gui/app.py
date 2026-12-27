@@ -19,6 +19,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from dso_emu.machine import EmulatorMachine
+from dso_emu.signals.sources import DcSignalSource, SineSignalSource
 
 
 def _format_hexdump(base: int, data: bytes) -> str:
@@ -55,18 +56,26 @@ class DebuggerApp(tk.Tk):
         initial_firmware: str | None = None,
         board_name: str = "v10.1.1-iii",
         nor_flash_path: str | None = None,
+        strict_mmio: bool = True,
+        trace_level: str = "uart-only",
+        signal: str = "sine",
+        expected_sha256: str | None = None,
     ) -> None:
         super().__init__()
         self.title("DSO2512G-Emulator (EMU-02 — EMULATION ONLY, NOT HARDWARE)")
         self.geometry("1220x820")
         self.minsize(980, 680)
 
+        sig = DcSignalSource(160, 96) if signal == "dc" else SineSignalSource()
         self.machine = EmulatorMachine(
             board_name=board_name,
-            strict_mmio=True,
-            trace_level="uart-only",
+            strict_mmio=strict_mmio,
+            trace_level=trace_level,
             nor_flash_path=nor_flash_path,
+            signal_source=sig,
         )
+        self._init_trace_level = trace_level
+        self._init_signal = signal
         self._running = False
         self._worker: threading.Thread | None = None
         self._lcd_photo: tk.PhotoImage | None = None
@@ -76,7 +85,7 @@ class DebuggerApp(tk.Tk):
         self._build_ui()
         self._bind_keys()
         if initial_firmware:
-            self._load_path(initial_firmware)
+            self._load_path(initial_firmware, expected_sha256=expected_sha256)
         self._refresh_all()
         self.after(200, self._periodic_lcd_refresh)
 
@@ -100,8 +109,11 @@ class DebuggerApp(tk.Tk):
         self.var_max_insns = tk.StringVar(value="15000000")
         ttk.Entry(bar, textvariable=self.var_max_insns, width=10).pack(side=tk.LEFT)
 
+        self.var_continuous = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bar, text="Continuous", variable=self.var_continuous).pack(side=tk.LEFT, padx=6)
+
         ttk.Label(bar, text="Trace:").pack(side=tk.LEFT, padx=(8, 2))
-        self.var_trace = tk.StringVar(value="uart-only")
+        self.var_trace = tk.StringVar(value=self._init_trace_level)
         trace_cb = ttk.Combobox(
             bar, textvariable=self.var_trace, values=("uart-only", "full", "off"), width=9, state="readonly"
         )
@@ -109,7 +121,7 @@ class DebuggerApp(tk.Tk):
         trace_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_trace_change())
 
         ttk.Label(bar, text="Signal:").pack(side=tk.LEFT, padx=(8, 2))
-        self.var_signal = tk.StringVar(value="sine")
+        self.var_signal = tk.StringVar(value=self._init_signal)
         sig_cb = ttk.Combobox(
             bar, textvariable=self.var_signal, values=("sine", "dc"), width=6, state="readonly"
         )
@@ -259,15 +271,16 @@ class DebuggerApp(tk.Tk):
             except Exception as exc:
                 messagebox.showerror("NOR Load Error", str(exc))
 
-    def _load_path(self, path: str) -> None:
+    def _load_path(self, path: str, *, expected_sha256: str | None = None) -> None:
         try:
-            img = self.machine.load(path)
+            img = self.machine.load(path, expected_sha256=expected_sha256)
         except Exception as exc:
             messagebox.showerror("Load Error", str(exc))
             return
+        mmio_mode = "STRICT" if self.machine.bus.strict_mmio else "PERMISSIVE"
         self.var_fw.set(
             f"{img.filename} ({img.format}, {img.size_bytes} B) | "
-            f"SHA-256: {img.sha256[:16]}... | NOR: {self.machine.nor_flash.source}"
+            f"SHA-256: {img.sha256[:16]}... | NOR: {self.machine.nor_flash.source} | MMIO: {mmio_mode}"
         )
         self._refresh_all()
 
@@ -283,13 +296,21 @@ class DebuggerApp(tk.Tk):
             messagebox.showerror("Invalid Limit", "Max instructions must be an integer.")
             return
 
+        continuous = bool(self.var_continuous.get())
         self._running = True
         self.btn_run.config(state=tk.DISABLED)
         self.btn_pause.config(state=tk.NORMAL)
         self.var_status.set("RUNNING (emulation active)...")
 
         def _worker() -> None:
-            self.machine.run(max_instructions=max_insns, record_disasm=False)
+            if continuous:
+                chunk = 2_000_000
+                while self._running:
+                    res = self.machine.run(max_instructions=chunk, record_disasm=False)
+                    if res.stop_reason != "STEP_LIMIT":
+                        break
+            else:
+                self.machine.run(max_instructions=max_insns, record_disasm=False)
             self.after(0, self._on_run_finished)
 
         self._worker = threading.Thread(target=_worker, daemon=True)
@@ -303,6 +324,7 @@ class DebuggerApp(tk.Tk):
 
     def _on_pause(self) -> None:
         if self._running:
+            self._running = False
             self.machine.cpu.request_stop()
 
     def _on_step(self) -> None:
@@ -422,6 +444,18 @@ def launch_gui(
     initial_firmware: str | None = None,
     board_name: str = "v10.1.1-iii",
     nor_flash_path: str | None = None,
+    strict_mmio: bool = True,
+    trace_level: str = "uart-only",
+    signal: str = "sine",
+    expected_sha256: str | None = None,
 ) -> None:
-    app = DebuggerApp(initial_firmware=initial_firmware, board_name=board_name, nor_flash_path=nor_flash_path)
+    app = DebuggerApp(
+        initial_firmware=initial_firmware,
+        board_name=board_name,
+        nor_flash_path=nor_flash_path,
+        strict_mmio=strict_mmio,
+        trace_level=trace_level,
+        signal=signal,
+        expected_sha256=expected_sha256,
+    )
     app.mainloop()

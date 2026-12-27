@@ -41,7 +41,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.gui:
         from dso_emu.gui.app import launch_gui
 
-        launch_gui(initial_firmware=args.firmware, board_name=args.board, nor_flash_path=args.nor_flash)
+        launch_gui(
+            initial_firmware=args.firmware,
+            board_name=args.board,
+            nor_flash_path=args.nor_flash,
+            strict_mmio=not args.permissive_mmio,
+            trace_level=args.trace_level,
+            signal=args.signal,
+            expected_sha256=args.sha256,
+        )
         return 0
 
     if not args.firmware:
