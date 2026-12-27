@@ -1,0 +1,20 @@
+{
+  "name": "sine_ch1_default",
+  "description": "Deterministic CH1 sine wave (128 ± 64 codes, 4 cycles/1000) through V10 FPGA ring & SPI1 0x8A burst.",
+  "board": "v10.1.1-iii",
+  "ch1": {
+    "waveform": "sine",
+    "cycles_per_1000": 4.0,
+    "vpp_codes": 128.0,
+    "offset_codes": 128.0,
+    "phase_deg": 0.0,
+    "noise_amp": 0.0
+  },
+  "ch2": {
+    "waveform": "dc",
+    "offset_codes": 128.0
+  },
+  "max_insns": 30000000,
+  "trace_level": "uart-only",
+  "usb_commands": ["#VER", "#STATUS", "#SET?", "#MEAS"]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "dual_channel_sine_square",
+  "description": "Independent CH1 sine + CH2 square wave sharing a single deterministic sample time base.",
+  "board": "v10.1.1-iii",
+  "ch1": {
+    "waveform": "sine",
+    "cycles_per_1000": 4.0,
+    "vpp_codes": 128.0,
+    "offset_codes": 128.0
+  },
+  "ch2": {
+    "waveform": "square",
+    "cycles_per_1000": 2.0,
+    "vpp_codes": 96.0,
+    "offset_codes": 128.0
+  },
+  "max_insns": 30000000,
+  "trace_level": "uart-only"
+}

@@ -1,0 +1,16 @@
+{
+  "name": "dc_ch1_plus32",
+  "description": "Deterministic CH1 DC level (code 160 = +32 from center 128) for measurement offset verification.",
+  "board": "v10.1.1-iii",
+  "ch1": {
+    "waveform": "dc",
+    "offset_codes": 160.0
+  },
+  "ch2": {
+    "waveform": "dc",
+    "offset_codes": 128.0
+  },
+  "max_insns": 30000000,
+  "trace_level": "uart-only",
+  "usb_commands": ["#VER", "#STATUS", "#MEAS"]
+}
