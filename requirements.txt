@@ -1,0 +1,9 @@
+# Pinned dependencies for DSO2512G-Emulator (EMU-01)
+# Core ARM926EJ-S execution engine (GPL-2.0)
+unicorn==2.1.1
+# Disassembly support for debugger & trace export (BSD-3-Clause)
+capstone==5.0.3
+# ELF firmware image loader (Public Domain / Unlicense)
+pyelftools==0.31
+# Automated verification (MIT)
+pytest==9.1.1

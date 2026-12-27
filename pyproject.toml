@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dso2512g-emulator"
+version = "0.1.0"
+description = "Cross-platform Allwinner F1C100s ARM926EJ-S firmware emulator for DSO2512G (EMU-01)"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "unicorn==2.1.1",
+    "capstone==5.0.3",
+    "pyelftools==0.31",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+dso-emu = "dso_emu.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
