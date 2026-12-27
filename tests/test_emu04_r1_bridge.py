@@ -56,9 +56,20 @@ def test_tcp_bridge_forwards_to_musb_fifos_and_serializes() -> None:
 
 def test_decode_wav3_helper() -> None:
     sample_hex = bytes([64, 128, 192]).hex().upper()
-    reply = f"#OK,WAV3,1,ENC=U8OFF128,CNT=3,DATA={sample_hex}"
+    reply = f"#OK,WAV3,1,ENC=U8OFF128,CNT=3,DT_PS=800000,DATA={sample_hex}"
     dec = decode_wav3(reply)
     assert dec["ok"] is True
     assert dec["len_bytes"] == 3
     assert dec["min"] == 64
     assert dec["max"] == 192
+    assert dec["x_axis"] == "time_ps"
+
+    # FW-DEV-03-R1 decimated reply: DT_PS=NA, DT_INF_PS present -> x_axis falls back to sample_index
+    reply_r1 = f"#OK,WAV3,1,ENC=U8OFF128,CNT=3,DEC=10,RATE_HZ=12500000,DT_PS=NA,DT_INF_PS=800000,DATA={sample_hex}"
+    dec_r1 = decode_wav3(reply_r1)
+    assert dec_r1["ok"] is True
+    assert dec_r1["dec"] == "10"
+    assert dec_r1["rate_hz"] == "12500000"
+    assert dec_r1["dt_ps"] == "NA"
+    assert dec_r1["dt_inf_ps"] == "800000"
+    assert dec_r1["x_axis"] == "sample_index"
