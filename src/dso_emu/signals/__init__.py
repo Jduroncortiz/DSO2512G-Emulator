@@ -1,3 +1,19 @@
-from .sources import DcSignalSource, NullSignalSource, SignalSource, SineSignalSource
+from .sources import (
+    ChannelConfig,
+    CsvSignalSource,
+    DcSignalSource,
+    DualChannelSignalLab,
+    NullSignalSource,
+    SignalSource,
+    SineSignalSource,
+)
 
-__all__ = ["SignalSource", "NullSignalSource", "DcSignalSource", "SineSignalSource"]
+__all__ = [
+    "ChannelConfig",
+    "CsvSignalSource",
+    "DcSignalSource",
+    "DualChannelSignalLab",
+    "NullSignalSource",
+    "SignalSource",
+    "SineSignalSource",
+]

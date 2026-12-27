@@ -94,7 +94,14 @@ def test_front_panel_shift_chain_and_rows() -> None:
 
 
 def test_fpga_burst_streams_signal_source() -> None:
+    def _cmd_init(f: V10FpgaModel) -> None:
+        f.set_cs(True)
+        for b in (0x01, 0x00, 0x00, 0x00, 0x01):
+            f.xfer_byte(b)
+        f.set_cs(False)
+
     fpga = V10FpgaModel(signal_source=DcSignalSource(ch1_code=180, ch2_code=90))
+    _cmd_init(fpga)
     fpga.set_cs(True)
     fpga.xfer_byte(0x8A)  # reg 0x0A | 0x80 burst read
     samples = bytes(fpga.xfer_byte(0) for _ in range(16))
@@ -103,6 +110,7 @@ def test_fpga_burst_streams_signal_source() -> None:
     assert fpga.burst_bytes_served == 16
 
     fpga_sine = V10FpgaModel(signal_source=SineSignalSource())
+    _cmd_init(fpga_sine)
     fpga_sine.set_cs(True)
     fpga_sine.xfer_byte(0x8A)
     sine_samples = bytes(fpga_sine.xfer_byte(0) for _ in range(256))
