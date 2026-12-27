@@ -19,7 +19,19 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from dso_emu.machine import EmulatorMachine
-from dso_emu.signals.sources import DcSignalSource, SineSignalSource
+from dso_emu.profiles import FirmwareProfile, load_local_profiles
+from dso_emu.signals.sources import WAVEFORMS, ChannelConfig, DcSignalSource, DualChannelSignalLab, SineSignalSource
+
+# Confirmed front-panel key labels (verified via real virtual GPIO on factory V2.0.5-III)
+CONFIRMED_KEY_LABELS: dict[int, str] = {
+    2: "K02 MENU",
+    3: "K03 STOP*",
+    5: "K05 CH1/CH2",
+    8: "K08 GEN",
+    9: "K09 EXIT/OK",
+    11: "K11 AUTO",
+    15: "K15 RUN/STOP",
+}
 
 
 def _format_hexdump(base: int, data: bytes) -> str:
@@ -76,6 +88,7 @@ class DebuggerApp(tk.Tk):
         )
         self._init_trace_level = trace_level
         self._init_signal = signal
+        self._profiles: list[FirmwareProfile] = load_local_profiles()
         self._running = False
         self._worker: threading.Thread | None = None
         self._lcd_photo: tk.PhotoImage | None = None
@@ -90,6 +103,25 @@ class DebuggerApp(tk.Tk):
         self.after(200, self._periodic_lcd_refresh)
 
     def _build_ui(self) -> None:
+        # Optional local firmware profile bar (loaded from gitignored local/profiles.json)
+        if self._profiles:
+            prof_bar = ttk.Frame(self, padding=(6, 4, 6, 0))
+            prof_bar.pack(fill=tk.X)
+            ttk.Label(prof_bar, text="Profile:").pack(side=tk.LEFT, padx=(0, 4))
+            self.var_profile = tk.StringVar(value=self._profiles[0].name)
+            prof_cb = ttk.Combobox(
+                prof_bar,
+                textvariable=self.var_profile,
+                values=[p.name for p in self._profiles],
+                width=34,
+                state="readonly",
+            )
+            prof_cb.pack(side=tk.LEFT, padx=2)
+            ttk.Button(prof_bar, text="Load Profile", command=self._on_load_profile).pack(side=tk.LEFT, padx=4)
+            ttk.Label(prof_bar, text="(from gitignored local/profiles.json)", font=("TkFixedFont", 8)).pack(
+                side=tk.LEFT, padx=4
+            )
+
         # Top control toolbar
         bar = ttk.Frame(self, padding=6)
         bar.pack(fill=tk.X)
@@ -160,8 +192,47 @@ class DebuggerApp(tk.Tk):
         self.lcd_label = ttk.Label(left_col, relief=tk.SUNKEN, anchor=tk.CENTER)
         self.lcd_label.pack(pady=6)
 
-        # Right column: Provisional Virtual Controls
-        ctl_frame = ttk.LabelFrame(inst, text="Virtual Buttons (Provisional GPIO IDs)", padding=8)
+        # Live Virtual Input Signal Generator (CH1 & CH2 independent, hot-swap safe during Continuous run)
+        sig_lab = ttk.LabelFrame(
+            left_col,
+            text="Virtual Input Signal Generator (8-bit ADC codes [0..255], 128=center — NOT calibrated volts)",
+            padding=6,
+        )
+        sig_lab.pack(fill=tk.X, pady=(4, 0))
+        self._ch_vars: dict[int, dict[str, tk.Variable]] = {}
+        defaults = {
+            0: (True, "sine", "4.0", "128.0", "128.0", "0.0"),
+            1: (True, "square", "2.0", "96.0", "128.0", "0.0"),
+        }
+        for row_idx, ch in enumerate((0, 1)):
+            en_def, wf_def, fr_def, amp_def, off_def, ph_def = defaults[ch]
+            v_en = tk.BooleanVar(value=en_def)
+            v_wf = tk.StringVar(value=wf_def)
+            v_fr = tk.StringVar(value=fr_def)
+            v_amp = tk.StringVar(value=amp_def)
+            v_off = tk.StringVar(value=off_def)
+            v_ph = tk.StringVar(value=ph_def)
+            self._ch_vars[ch] = {"en": v_en, "wf": v_wf, "freq": v_fr, "amp": v_amp, "off": v_off, "phase": v_ph}
+
+            ttk.Checkbutton(sig_lab, text=f"CH{ch+1}", variable=v_en).grid(row=row_idx, column=0, padx=3, sticky=tk.W)
+            ttk.Combobox(sig_lab, textvariable=v_wf, values=WAVEFORMS, width=9, state="readonly").grid(
+                row=row_idx, column=1, padx=2
+            )
+            ttk.Label(sig_lab, text="Cyc/1k:").grid(row=row_idx, column=2, padx=(6, 1))
+            ttk.Entry(sig_lab, textvariable=v_fr, width=5).grid(row=row_idx, column=3, padx=1)
+            ttk.Label(sig_lab, text="Vpp:").grid(row=row_idx, column=4, padx=(6, 1))
+            ttk.Entry(sig_lab, textvariable=v_amp, width=5).grid(row=row_idx, column=5, padx=1)
+            ttk.Label(sig_lab, text="Off:").grid(row=row_idx, column=6, padx=(6, 1))
+            ttk.Entry(sig_lab, textvariable=v_off, width=5).grid(row=row_idx, column=7, padx=1)
+            ttk.Label(sig_lab, text="Phase°:").grid(row=row_idx, column=8, padx=(6, 1))
+            ttk.Entry(sig_lab, textvariable=v_ph, width=5).grid(row=row_idx, column=9, padx=1)
+
+        ttk.Button(sig_lab, text="Apply Live", command=self._on_apply_signal_lab).grid(
+            row=0, column=10, rowspan=2, padx=(10, 2), sticky=tk.NS
+        )
+
+        # Right column: Virtual Front-Panel Controls (confirmed + provisional)
+        ctl_frame = ttk.LabelFrame(inst, text="Virtual Front Panel (GPIO)", padding=8)
         ctl_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
 
         ttk.Checkbutton(
@@ -172,10 +243,11 @@ class DebuggerApp(tk.Tk):
         grid_btns.grid(row=1, column=0, columnspan=2, sticky=tk.NSEW)
         for i, code in enumerate(range(2, 18)):
             r, c = divmod(i, 2)
+            label = CONFIRMED_KEY_LABELS.get(code, f"K{code:02d} (prov)")
             btn = ttk.Button(
                 grid_btns,
-                text=f"K{code:02d}",
-                width=10,
+                text=label,
+                width=13,
                 command=lambda k=code: self._pulse_key(k),
             )
             btn.grid(row=r, column=c, padx=3, pady=2)
@@ -250,6 +322,51 @@ class DebuggerApp(tk.Tk):
 
     def _on_trace_change(self) -> None:
         self.machine.tracer.trace_level = self.var_trace.get()
+
+    def _on_apply_signal_lab(self) -> None:
+        """Hot-swap CH1/CH2 DualChannelSignalLab without restarting the emulator."""
+        try:
+            cfgs = []
+            for ch in (0, 1):
+                v = self._ch_vars[ch]
+                cfgs.append(
+                    ChannelConfig(
+                        waveform=str(v["wf"].get()),
+                        cycles_per_1000=float(v["freq"].get()),
+                        vpp_codes=float(v["amp"].get()),
+                        offset_codes=float(v["off"].get()),
+                        phase_deg=float(v["phase"].get()),
+                        enabled=bool(v["en"].get()),
+                    )
+                )
+        except ValueError as exc:
+            messagebox.showerror("Invalid Signal Parameter", str(exc))
+            return
+        lab = DualChannelSignalLab(ch1=cfgs[0], ch2=cfgs[1])
+        self.machine.signal_source = lab
+        self.machine.fpga.signal_source = lab
+
+    def _on_load_profile(self) -> None:
+        name = self.var_profile.get()
+        match = next((p for p in self._profiles if p.name == name), None)
+        if match is None:
+            return
+        if self._running:
+            self._on_pause()
+        try:
+            if match.nor_flash_path:
+                self.machine.nor_flash.load_file(match.nor_flash_path)
+            else:
+                self.machine.nor_flash.reset()
+            self.machine.bus.strict_mmio = not match.permissive_mmio
+            self.machine.tracer.trace_level = match.trace_level
+            self.var_trace.set(match.trace_level)
+            self.machine.set_signal_source(match.signal)
+            self.var_signal.set(match.signal)
+        except Exception as exc:
+            messagebox.showerror("Profile Load Error", str(exc))
+            return
+        self._load_path(match.firmware_path, expected_sha256=match.expected_sha256)
 
     def _on_load(self) -> None:
         path = filedialog.askopenfilename(

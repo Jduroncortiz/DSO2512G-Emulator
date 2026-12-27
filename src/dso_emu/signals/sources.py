@@ -48,6 +48,7 @@ class ChannelConfig:
     phase_deg: float = 0.0
     duty_cycle: float = 0.5       # used by square / pulse (0.01..0.99)
     noise_amp: float = 0.0        # deterministic additive noise amplitude (ADC codes)
+    enabled: bool = True          # disabled channel outputs nominal center code (128)
 
 
 @dataclass
@@ -65,6 +66,8 @@ class DualChannelSignalLab(SignalSource):
         n = max(0, count)
         if n == 0:
             return b""
+        if not cfg.enabled:
+            return bytes([128]) * n
         wf = cfg.waveform.lower()
         amp = cfg.vpp_codes * 0.5
         off = cfg.offset_codes
