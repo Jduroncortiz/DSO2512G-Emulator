@@ -34,7 +34,7 @@ def test_executes_real_arm_instructions_uart_and_unmapped_trap(tmp_path: Path) -
         0x01C20CB0,  # 0x24: literal: WDOG_CTRL
         0x000014AF,  # 0x28: literal: feed key
         0x01C25800,  # 0x2C: literal: UART2 THR
-        0x01C13000,  # 0x30: literal: USB_MUSB
+        0x01C20400,  # 0x30: literal: INTC (unimplemented stub)
     )
     fw = tmp_path / "synthetic_arm.bin"
     fw.write_bytes(code)
@@ -47,4 +47,4 @@ def test_executes_real_arm_instructions_uart_and_unmapped_trap(tmp_path: Path) -
     assert emu.tracer.uart_output == "A"
     assert emu.cpu.total_instructions >= 7
     assert any(e.peripheral == "TMR_WDOG" and e.value == 0x14AF for e in emu.tracer.mmio_events)
-    assert any(e.peripheral == "USB_MUSB" and e.op == "UNSUPPORTED" for e in emu.tracer.unsupported_events)
+    assert any(e.peripheral == "INTC" and e.op == "UNSUPPORTED" for e in emu.tracer.unsupported_events)

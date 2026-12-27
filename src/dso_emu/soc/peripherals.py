@@ -26,6 +26,7 @@ class CcuPeripheral(PeripheralDevice):
         0x054: ("AHB_APB_HCLKC_CFG", "S"),
         0x060: ("BUS_CLK_GATING0", "S"),
         0x068: ("BUS_CLK_GATING2", "S"),
+        0x0CC: ("USBPHY_CFG", "S"),
         0x200: ("PLL_STABLE_TIME0", "S"),
         0x204: ("PLL_STABLE_TIME1", "S"),
         0x2C0: ("BUS_SOFT_RST0", "S"),
@@ -64,9 +65,18 @@ class PioPeripheral(PeripheralDevice):
 
     PORT_NAMES = ("PA", "PB", "PC", "PD", "PE", "PF")
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        on_pd_write: Callable[[int], None] | None = None,
+        pd_in_provider: Callable[[], int] | None = None,
+        pe_in_provider: Callable[[], int] | None = None,
+    ) -> None:
         super().__init__("PIO", 0x01C20800, 0x400)
         self._regs: dict[int, int] = {}
+        self.on_pd_write = on_pd_write
+        self.pd_in_provider = pd_in_provider
+        self.pe_in_provider = pe_in_provider
 
     def reset(self) -> None:
         self._regs.clear()
@@ -88,11 +98,19 @@ class PioPeripheral(PeripheralDevice):
 
     def read(self, offset: int, size: int, pc: int) -> ReadResult:
         name, tag = self._decode(offset)
-        return ReadResult(self._regs.get(offset, 0), name, tag)
+        val = self._regs.get(offset, 0)
+        if offset == 0x7C and self.pd_in_provider is not None:  # PD_DAT = 3*0x24 + 0x10 = 0x7C
+            val = (val & ~0x1800) | (self.pd_in_provider() & 0x1800)
+        elif offset == 0xA0 and self.pe_in_provider is not None:  # PE_DAT = 4*0x24 + 0x10 = 0xA0
+            val = (val & ~0x0800) | (self.pe_in_provider() & 0x0800)
+        return ReadResult(val, name, tag)
 
     def write(self, offset: int, size: int, value: int, pc: int) -> WriteResult:
         name, tag = self._decode(offset)
-        self._regs[offset] = value & 0xFFFFFFFF
+        v = value & 0xFFFFFFFF
+        self._regs[offset] = v
+        if offset == 0x7C and self.on_pd_write is not None:
+            self.on_pd_write(v)
         return WriteResult(name, tag)
 
 

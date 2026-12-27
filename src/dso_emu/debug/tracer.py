@@ -54,12 +54,19 @@ class TraceExport:
 class ExecutionTracer:
     """Bounded, deterministic execution and MMIO tracer."""
 
-    def __init__(self, max_mmio_events: int = 50_000, max_insn_tail: int = 200) -> None:
+    def __init__(
+        self,
+        max_mmio_events: int = 50_000,
+        max_insn_tail: int = 200,
+        trace_level: str = "full",
+    ) -> None:
         self.max_mmio_events = max_mmio_events
         self.max_insn_tail = max_insn_tail
+        self.trace_level = trace_level  # "full" | "uart-only" | "off"
         self.breakpoints: set[int] = set()
         self.mmio_events: list[MmioEvent] = []
         self.dropped_mmio_events: int = 0
+        self.total_mmio_count: int = 0
         self.unsupported_events: list[MmioEvent] = []
         self.instruction_tail: list[str] = []
         self._seq = 0
@@ -68,6 +75,7 @@ class ExecutionTracer:
     def reset(self) -> None:
         self.mmio_events.clear()
         self.dropped_mmio_events = 0
+        self.total_mmio_count = 0
         self.unsupported_events.clear()
         self.instruction_tail.clear()
         self._seq = 0
@@ -94,7 +102,11 @@ class ExecutionTracer:
         register: str,
         classification: str,
         note: str = "",
-    ) -> MmioEvent:
+    ) -> MmioEvent | None:
+        self.total_mmio_count += 1
+        is_fault = op in ("UNMAPPED_READ", "UNMAPPED_WRITE", "UNSUPPORTED")
+        if self.trace_level != "full" and not is_fault:
+            return None
         self._seq += 1
         evt = MmioEvent(
             seq=self._seq,
@@ -112,7 +124,7 @@ class ExecutionTracer:
             self.mmio_events.append(evt)
         else:
             self.dropped_mmio_events += 1
-        if op in ("UNMAPPED_READ", "UNMAPPED_WRITE", "UNSUPPORTED"):
+        if is_fault:
             self.unsupported_events.append(evt)
         return evt
 

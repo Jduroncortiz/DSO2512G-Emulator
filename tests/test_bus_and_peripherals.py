@@ -57,8 +57,8 @@ def test_unmapped_mmio_raises_in_strict_mode() -> None:
     assert tracer.unsupported_events[0].op == "UNMAPPED_READ"
 
 
-def test_usb_musb_stub_reports_unsupported() -> None:
+def test_intc_stub_reports_unsupported() -> None:
     bus, tracer, _, _ = _make_bus(strict=True)
-    with pytest.raises(UnmappedAccessError, match="USB_MUSB"):
-        bus.handle_read(0x01C13000, 4, 0x80000400)
-    assert tracer.unsupported_events[-1].peripheral == "USB_MUSB"
+    with pytest.raises(UnmappedAccessError, match="INTC"):
+        bus.handle_read(0x01C20400, 4, 0x80000400)
+    assert tracer.unsupported_events[-1].peripheral == "INTC"

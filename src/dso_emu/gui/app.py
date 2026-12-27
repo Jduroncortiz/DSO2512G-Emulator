@@ -1,18 +1,20 @@
-"""Minimal cross-platform desktop debugger interface (Tkinter stdlib — zero extra GUI deps).
+"""Interactive desktop instrument & debugger frontend (EMU-02, Tkinter stdlib).
 
-Displays:
-- Loaded firmware identity (filename, format, SHA-256, entry)
-- Execution status (state, stop reason, instruction count)
-- CPU registers (R0-R12, SP, LR, PC, CPSR)
-- Memory inspection (hex/ASCII dump)
-- Peripheral access log & UART2 console output
-- Run, Pause, Reset, Single-Step, Load, and Export Trace controls
+Features:
+- Instrument View displaying the ACTUAL firmware-generated 320x240 LCD framebuffer
+- Pixel-perfect 1x, 2x, and 3x integer scaling
+- Provisional virtual physical buttons (`K02..K17`, `PE11` power/mod) wired to real GPIO
+- Short-press and long-press actions, keyboard mappings, virtual signal source selector
+- Screenshot export (.ppm or .png via stdlib zlib/struct)
+- Full access to existing Debugger views (CPU registers, MMIO log, UART, Memory inspector)
 """
 
 from __future__ import annotations
 
+import struct
 import threading
 import tkinter as tk
+import zlib
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
@@ -29,23 +31,54 @@ def _format_hexdump(base: int, data: bytes) -> str:
     return "\n".join(lines)
 
 
+def _save_png_from_rgb(path: Path, width: int, height: int, rgb: bytes) -> None:
+    raw = b"".join(b"\x00" + rgb[y * width * 3 : (y + 1) * width * 3] for y in range(height))
+
+    def _chunk(tag: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + _chunk(b"IDAT", zlib.compress(raw, 9))
+        + _chunk(b"IEND", b"")
+    )
+    path.write_bytes(png)
+
+
 class DebuggerApp(tk.Tk):
-    """Minimal EMU-01 debugger window."""
+    """EMU-02 interactive DSO2512G instrument & debugger window."""
 
-    def __init__(self, *, initial_firmware: str | None = None, board_name: str = "v10.1.1-iii") -> None:
+    def __init__(
+        self,
+        *,
+        initial_firmware: str | None = None,
+        board_name: str = "v10.1.1-iii",
+        nor_flash_path: str | None = None,
+    ) -> None:
         super().__init__()
-        self.title("DSO2512G-Emulator (EMU-01 Debugger)")
-        self.geometry("1120x740")
-        self.minsize(920, 620)
+        self.title("DSO2512G-Emulator (EMU-02 — EMULATION ONLY, NOT HARDWARE)")
+        self.geometry("1220x820")
+        self.minsize(980, 680)
 
-        self.machine = EmulatorMachine(board_name=board_name, strict_mmio=True)
+        self.machine = EmulatorMachine(
+            board_name=board_name,
+            strict_mmio=True,
+            trace_level="uart-only",
+            nor_flash_path=nor_flash_path,
+        )
         self._running = False
         self._worker: threading.Thread | None = None
+        self._lcd_photo: tk.PhotoImage | None = None
+        self._scale = tk.IntVar(value=2)
+        self._long_press = tk.BooleanVar(value=False)
 
         self._build_ui()
+        self._bind_keys()
         if initial_firmware:
             self._load_path(initial_firmware)
         self._refresh_all()
+        self.after(200, self._periodic_lcd_refresh)
 
     def _build_ui(self) -> None:
         # Top control toolbar
@@ -53,71 +86,127 @@ class DebuggerApp(tk.Tk):
         bar.pack(fill=tk.X)
 
         ttk.Button(bar, text="Load Firmware...", command=self._on_load).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text="Load NOR...", command=self._on_load_nor).pack(side=tk.LEFT, padx=2)
         self.btn_run = ttk.Button(bar, text="Run", command=self._on_run)
         self.btn_run.pack(side=tk.LEFT, padx=2)
         self.btn_pause = ttk.Button(bar, text="Pause", command=self._on_pause, state=tk.DISABLED)
         self.btn_pause.pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text="Step", command=self._on_step).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text="Reset", command=self._on_reset).pack(side=tk.LEFT, padx=2)
-        ttk.Button(bar, text="Export Trace...", command=self._on_export).pack(side=tk.LEFT, padx=8)
+        ttk.Button(bar, text="Screenshot...", command=self._on_screenshot).pack(side=tk.LEFT, padx=4)
+        ttk.Button(bar, text="Export Trace...", command=self._on_export).pack(side=tk.LEFT, padx=2)
 
-        ttk.Label(bar, text="Max insns:").pack(side=tk.LEFT, padx=(12, 2))
-        self.var_max_insns = tk.StringVar(value="100000")
+        ttk.Label(bar, text="Insns:").pack(side=tk.LEFT, padx=(8, 2))
+        self.var_max_insns = tk.StringVar(value="15000000")
         ttk.Entry(bar, textvariable=self.var_max_insns, width=10).pack(side=tk.LEFT)
 
-        self.var_strict = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            bar, text="Strict MMIO", variable=self.var_strict, command=self._on_toggle_strict
-        ).pack(side=tk.LEFT, padx=10)
+        ttk.Label(bar, text="Trace:").pack(side=tk.LEFT, padx=(8, 2))
+        self.var_trace = tk.StringVar(value="uart-only")
+        trace_cb = ttk.Combobox(
+            bar, textvariable=self.var_trace, values=("uart-only", "full", "off"), width=9, state="readonly"
+        )
+        trace_cb.pack(side=tk.LEFT)
+        trace_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_trace_change())
 
-        # Firmware & execution status banner
-        info = ttk.LabelFrame(self, text="Firmware Identity & Execution Status", padding=6)
+        ttk.Label(bar, text="Signal:").pack(side=tk.LEFT, padx=(8, 2))
+        self.var_signal = tk.StringVar(value="sine")
+        sig_cb = ttk.Combobox(
+            bar, textvariable=self.var_signal, values=("sine", "dc"), width=6, state="readonly"
+        )
+        sig_cb.pack(side=tk.LEFT)
+        sig_cb.bind("<<ComboboxSelected>>", lambda _e: self.machine.set_signal_source(self.var_signal.get()))
+
+        # Status banner
+        info = ttk.LabelFrame(self, text="Emulation Status (Software Emulation — Not Physically Validated)", padding=5)
         info.pack(fill=tk.X, padx=6, pady=(0, 6))
-
         self.var_fw = tk.StringVar(value="No firmware loaded")
-        self.var_sha = tk.StringVar(value="-")
-        self.var_status = tk.StringVar(value="IDLE | Instructions: 0 | PC: -")
+        self.var_status = tk.StringVar(value="IDLE | Insns: 0 | PC: -")
+        ttk.Label(info, textvariable=self.var_fw).pack(anchor=tk.W)
+        ttk.Label(info, textvariable=self.var_status, font=("TkFixedFont", 9)).pack(anchor=tk.W)
 
-        ttk.Label(info, text="Firmware:").grid(row=0, column=0, sticky=tk.W)
-        ttk.Label(info, textvariable=self.var_fw).grid(row=0, column=1, sticky=tk.W, padx=6)
-        ttk.Label(info, text="SHA-256:").grid(row=1, column=0, sticky=tk.W)
-        ttk.Label(info, textvariable=self.var_sha, font=("TkFixedFont", 9)).grid(
-            row=1, column=1, sticky=tk.W, padx=6
-        )
-        ttk.Label(info, text="Status:").grid(row=2, column=0, sticky=tk.W)
-        ttk.Label(info, textvariable=self.var_status, font=("TkFixedFont", 9)).grid(
-            row=2, column=1, sticky=tk.W, padx=6
-        )
+        # Top-level tabs: Instrument View vs Debugger View
+        top_nb = ttk.Notebook(self)
+        top_nb.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
 
-        # Main split pane
-        paned = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
-        paned.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
+        # --- Tab 1: Instrument View ---
+        inst = ttk.Frame(top_nb, padding=8)
+        top_nb.add(inst, text="Instrument View (Native Firmware LCD)")
 
-        # Left column: CPU Registers
-        reg_frame = ttk.LabelFrame(paned, text="CPU Registers (ARM926EJ-S)", padding=6)
-        paned.add(reg_frame, weight=1)
+        left_col = ttk.Frame(inst)
+        left_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        scale_bar = ttk.Frame(left_col)
+        scale_bar.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(scale_bar, text="LCD Scale:").pack(side=tk.LEFT)
+        for s in (1, 2, 3):
+            ttk.Radiobutton(
+                scale_bar, text=f"{s}x", variable=self._scale, value=s, command=self._render_lcd
+            ).pack(side=tk.LEFT, padx=4)
+        self.var_lcd_stats = tk.StringVar(value="LCD: 320x240 RGB565 (waiting for firmware)")
+        ttk.Label(scale_bar, textvariable=self.var_lcd_stats, font=("TkFixedFont", 9)).pack(side=tk.RIGHT)
+
+        self.lcd_label = ttk.Label(left_col, relief=tk.SUNKEN, anchor=tk.CENTER)
+        self.lcd_label.pack(pady=6)
+
+        # Right column: Provisional Virtual Controls
+        ctl_frame = ttk.LabelFrame(inst, text="Virtual Buttons (Provisional GPIO IDs)", padding=8)
+        ctl_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
+
+        ttk.Checkbutton(
+            ctl_frame, text="Long Press Mode (~800ms hold)", variable=self._long_press
+        ).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 6))
+
+        grid_btns = ttk.Frame(ctl_frame)
+        grid_btns.grid(row=1, column=0, columnspan=2, sticky=tk.NSEW)
+        for i, code in enumerate(range(2, 18)):
+            r, c = divmod(i, 2)
+            btn = ttk.Button(
+                grid_btns,
+                text=f"K{code:02d}",
+                width=10,
+                command=lambda k=code: self._pulse_key(k),
+            )
+            btn.grid(row=r, column=c, padx=3, pady=2)
+
+        ttk.Separator(ctl_frame, orient=tk.HORIZONTAL).grid(row=2, column=0, columnspan=2, sticky=tk.EW, pady=8)
+        ttk.Button(
+            ctl_frame, text="PE11 (PWR/Mod)", width=22, command=self._pulse_pe11
+        ).grid(row=3, column=0, columnspan=2, pady=2)
+        ttk.Button(
+            ctl_frame, text="Virtual Reset", width=22, command=self._on_reset
+        ).grid(row=4, column=0, columnspan=2, pady=2)
+
+        ttk.Label(
+            ctl_frame,
+            text="Keys enter real PD11/PD12\nshift-chain & PE11 GPIO.\nPhysical labels provisional.",
+            justify=tk.LEFT,
+            font=("TkFixedFont", 8),
+        ).grid(row=5, column=0, columnspan=2, pady=(10, 0), sticky=tk.W)
+
+        # --- Tab 2: Debugger View ---
+        dbg = ttk.PanedWindow(top_nb, orient=tk.HORIZONTAL)
+        top_nb.add(dbg, text="Debugger (Registers / MMIO / UART / Memory)")
+
+        reg_frame = ttk.LabelFrame(dbg, text="CPU Registers (ARM926EJ-S)", padding=6)
+        dbg.add(reg_frame, weight=1)
         self.reg_text = tk.Text(reg_frame, width=24, font=("TkFixedFont", 10), state=tk.DISABLED)
         self.reg_text.pack(fill=tk.BOTH, expand=True)
 
-        # Right column: Notebook (MMIO log, UART output, Memory inspector)
-        right = ttk.Notebook(paned)
-        paned.add(right, weight=4)
+        right_nb = ttk.Notebook(dbg)
+        dbg.add(right_nb, weight=4)
 
-        # Tab 1: Peripheral Access Log
-        mmio_tab = ttk.Frame(right, padding=4)
-        right.add(mmio_tab, text="Peripheral Access Log")
-        self.mmio_text = scrolledtext.ScrolledText(mmio_tab, font=("TkFixedFont", 9), state=tk.DISABLED)
-        self.mmio_text.pack(fill=tk.BOTH, expand=True)
-
-        # Tab 2: UART Console
-        uart_tab = ttk.Frame(right, padding=4)
-        right.add(uart_tab, text="UART Output")
+        uart_tab = ttk.Frame(right_nb, padding=4)
+        right_nb.add(uart_tab, text="UART Output")
         self.uart_text = scrolledtext.ScrolledText(uart_tab, font=("TkFixedFont", 10), state=tk.DISABLED)
         self.uart_text.pack(fill=tk.BOTH, expand=True)
 
-        # Tab 3: Memory Inspector
-        mem_tab = ttk.Frame(right, padding=4)
-        right.add(mem_tab, text="Memory Inspector")
+        mmio_tab = ttk.Frame(right_nb, padding=4)
+        right_nb.add(mmio_tab, text="Peripheral Access Log")
+        self.mmio_text = scrolledtext.ScrolledText(mmio_tab, font=("TkFixedFont", 9), state=tk.DISABLED)
+        self.mmio_text.pack(fill=tk.BOTH, expand=True)
+
+        mem_tab = ttk.Frame(right_nb, padding=4)
+        right_nb.add(mem_tab, text="Memory Inspector")
         mem_bar = ttk.Frame(mem_tab)
         mem_bar.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(mem_bar, text="Address:").pack(side=tk.LEFT)
@@ -130,8 +219,25 @@ class DebuggerApp(tk.Tk):
         self.mem_text = scrolledtext.ScrolledText(mem_tab, font=("TkFixedFont", 9), state=tk.DISABLED)
         self.mem_text.pack(fill=tk.BOTH, expand=True)
 
-    def _on_toggle_strict(self) -> None:
-        self.machine.bus.strict_mmio = self.var_strict.get()
+    def _bind_keys(self) -> None:
+        self.bind("<space>", lambda _e: self._on_pause() if self._running else self._on_run())
+        self.bind("r", lambda _e: self._on_reset())
+        self.bind("p", lambda _e: self._pulse_pe11())
+        for digit in range(1, 10):
+            self.bind(str(digit), lambda _e, k=digit + 1: self._pulse_key(k))
+
+    def _pulse_key(self, code: int) -> None:
+        hold_ms = 800 if self._long_press.get() else 120
+        self.machine.panel.set_key(code, True)
+        self.after(hold_ms, lambda: self.machine.panel.set_key(code, False))
+
+    def _pulse_pe11(self) -> None:
+        hold_ms = 800 if self._long_press.get() else 120
+        self.machine.panel.set_pe11(True)
+        self.after(hold_ms, lambda: self.machine.panel.set_pe11(False))
+
+    def _on_trace_change(self) -> None:
+        self.machine.tracer.trace_level = self.var_trace.get()
 
     def _on_load(self) -> None:
         path = filedialog.askopenfilename(
@@ -141,6 +247,18 @@ class DebuggerApp(tk.Tk):
         if path:
             self._load_path(path)
 
+    def _on_load_nor(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Select local 4 MiB SPI0 NOR flash image",
+            filetypes=[("NOR images", "*.bin *.img"), ("All files", "*.*")],
+        )
+        if path:
+            try:
+                self.machine.nor_flash.load_file(path)
+                messagebox.showinfo("NOR Flash Loaded", f"Attached: {self.machine.nor_flash.source}")
+            except Exception as exc:
+                messagebox.showerror("NOR Load Error", str(exc))
+
     def _load_path(self, path: str) -> None:
         try:
             img = self.machine.load(path)
@@ -148,10 +266,9 @@ class DebuggerApp(tk.Tk):
             messagebox.showerror("Load Error", str(exc))
             return
         self.var_fw.set(
-            f"{img.filename} | {img.format} | {img.size_bytes} B | "
-            f"entry 0x{img.entry_point:08X} | board {self.machine.board.name}"
+            f"{img.filename} ({img.format}, {img.size_bytes} B) | "
+            f"SHA-256: {img.sha256[:16]}... | NOR: {self.machine.nor_flash.source}"
         )
-        self.var_sha.set(img.sha256)
         self._refresh_all()
 
     def _on_run(self) -> None:
@@ -169,10 +286,10 @@ class DebuggerApp(tk.Tk):
         self._running = True
         self.btn_run.config(state=tk.DISABLED)
         self.btn_pause.config(state=tk.NORMAL)
-        self.var_status.set("RUNNING...")
+        self.var_status.set("RUNNING (emulation active)...")
 
         def _worker() -> None:
-            self.machine.run(max_instructions=max_insns, record_disasm=True)
+            self.machine.run(max_instructions=max_insns, record_disasm=False)
             self.after(0, self._on_run_finished)
 
         self._worker = threading.Thread(target=_worker, daemon=True)
@@ -189,10 +306,7 @@ class DebuggerApp(tk.Tk):
             self.machine.cpu.request_stop()
 
     def _on_step(self) -> None:
-        if self.machine.firmware is None:
-            messagebox.showinfo("No Firmware", "Load a local firmware binary or ELF first.")
-            return
-        if self._running:
+        if self.machine.firmware is None or self._running:
             return
         self.machine.step()
         self._refresh_all()
@@ -203,9 +317,23 @@ class DebuggerApp(tk.Tk):
         self.machine.reset()
         self._refresh_all()
 
+    def _on_screenshot(self) -> None:
+        path = filedialog.asksaveasfilename(
+            title="Save Firmware-Generated LCD Screenshot",
+            defaultextension=".png",
+            filetypes=[("PNG image", "*.png"), ("PPM image", "*.ppm")],
+        )
+        if not path:
+            return
+        p = Path(path)
+        if p.suffix.lower() == ".ppm":
+            self.machine.lcd.export_ppm(p)
+        else:
+            _save_png_from_rgb(p, self.machine.lcd.width, self.machine.lcd.height, self.machine.lcd.to_rgb888())
+        messagebox.showinfo("Screenshot Saved", f"Saved LCD framebuffer to:\n{p}")
+
     def _on_export(self) -> None:
         if self.machine.firmware is None:
-            messagebox.showinfo("No Firmware", "Nothing to export — load firmware first.")
             return
         path = filedialog.asksaveasfilename(
             title="Export Execution Trace",
@@ -222,6 +350,26 @@ class DebuggerApp(tk.Tk):
             self.machine.tracer.export_json(p, trace)
         messagebox.showinfo("Trace Exported", f"Saved trace to:\n{p}")
 
+    def _periodic_lcd_refresh(self) -> None:
+        if self.machine.lcd.dirty:
+            self._render_lcd()
+            self.machine.lcd.dirty = False
+        self.after(200, self._periodic_lcd_refresh)
+
+    def _render_lcd(self) -> None:
+        ppm = self.machine.lcd.to_ppm_bytes()
+        img = tk.PhotoImage(data=ppm, format="PPM")
+        scale = max(1, min(3, int(self._scale.get())))
+        if scale > 1:
+            img = img.zoom(scale, scale)
+        self._lcd_photo = img
+        self.lcd_label.config(image=self._lcd_photo)
+        st = self.machine.lcd.stats()
+        self.var_lcd_stats.set(
+            f"LCD: px={st['pixel_writes']} non_black={st['non_black_pixels']} "
+            f"frames={st['frame_updates']} disp={'ON' if st['display_on'] else 'OFF'}"
+        )
+
     def _set_text(self, widget: tk.Text, content: str) -> None:
         widget.config(state=tk.NORMAL)
         widget.delete("1.0", tk.END)
@@ -229,36 +377,32 @@ class DebuggerApp(tk.Tk):
         widget.config(state=tk.DISABLED)
 
     def _refresh_all(self) -> None:
-        # Status
         res = self.machine.last_result
+        perf = self.machine.perf_stats()
         if self.machine.firmware is None:
             self.var_status.set("IDLE (no firmware loaded)")
         elif res is None:
             self.var_status.set(
-                f"READY | Insns: {self.machine.cpu.total_instructions} | "
-                f"PC: 0x{self.machine.firmware.entry_point:08X} | Engine: {self.machine.cpu.engine_name}"
+                f"READY | PC: 0x{self.machine.firmware.entry_point:08X} | Engine: {self.machine.cpu.engine_name}"
             )
         else:
-            detail = f" | {res.error}" if res.error else ""
             self.var_status.set(
-                f"{res.stop_reason} | Insns: {self.machine.cpu.total_instructions} | "
-                f"PC: 0x{res.stop_pc:08X}{detail}"
+                f"{res.stop_reason} | PC: 0x{res.stop_pc:08X} | "
+                f"Insns: {perf['instructions']} ({perf['insns_per_sec']}/s) | "
+                f"Wall: {perf['wall_s']}s | MMIO: {perf['mmio_total']} | "
+                f"FPGA burst: {perf['fpga_burst_bytes']} B"
             )
 
-        # Registers
         regs = self.machine.registers()
-        reg_lines = [f"{name:<5s}: 0x{val:08X}" for name, val in regs.items()]
-        self._set_text(self.reg_text, "\n".join(reg_lines))
-
-        # MMIO log (show last 400 lines for UI responsiveness)
+        self._set_text(self.reg_text, "\n".join(f"{k:<5s}: 0x{v:08X}" for k, v in regs.items()))
         events = self.machine.tracer.mmio_events[-400:]
-        mmio_str = "\n".join(e.format_line() for e in events) if events else "(no MMIO accesses yet)"
-        self._set_text(self.mmio_text, mmio_str)
-
-        # UART output
+        self._set_text(
+            self.mmio_text,
+            "\n".join(e.format_line() for e in events) if events else f"(trace_level={self.machine.tracer.trace_level}: no buffered MMIO events)",
+        )
         uart = self.machine.tracer.uart_output
         self._set_text(self.uart_text, uart if uart else "(no UART output yet)")
-
+        self._render_lcd()
         self._refresh_memory()
 
     def _refresh_memory(self) -> None:
@@ -268,12 +412,16 @@ class DebuggerApp(tk.Tk):
         try:
             addr = int(self.var_mem_addr.get(), 0)
             length = max(16, min(4096, int(self.var_mem_len.get(), 0)))
-            data = self.machine.read_memory(addr, length)
-            self._set_text(self.mem_text, _format_hexdump(addr, data))
+            self._set_text(self.mem_text, _format_hexdump(addr, self.machine.read_memory(addr, length)))
         except Exception as exc:
             self._set_text(self.mem_text, f"Cannot read memory: {exc}")
 
 
-def launch_gui(*, initial_firmware: str | None = None, board_name: str = "v10.1.1-iii") -> None:
-    app = DebuggerApp(initial_firmware=initial_firmware, board_name=board_name)
+def launch_gui(
+    *,
+    initial_firmware: str | None = None,
+    board_name: str = "v10.1.1-iii",
+    nor_flash_path: str | None = None,
+) -> None:
+    app = DebuggerApp(initial_firmware=initial_firmware, board_name=board_name, nor_flash_path=nor_flash_path)
     app.mainloop()
