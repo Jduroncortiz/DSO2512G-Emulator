@@ -57,9 +57,20 @@ class SramCtrlPeripheral(PeripheralDevice):
 class UsbMusbPeripheral(PeripheralDevice):
     """F1C100s MUSB OTG controller with real EP0/EP1 FIFO queues for virtual USB host."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_irq_change=None) -> None:
         super().__init__("USB_MUSB", 0x01C13000, 0x1000)
+        self.on_irq_change = on_irq_change
         self.reset()
+
+    def _update_irq(self) -> None:
+        if self.on_irq_change is None:
+            return
+        pending = bool(
+            (self.intrtx & self.intrtxe)
+            or (self.intrrx & self.intrrxe)
+            or (self.intrusb & self.intrusbe)
+        )
+        self.on_irq_change(pending)
 
     def reset(self) -> None:
         self.power: int = 0
@@ -115,6 +126,7 @@ class UsbMusbPeripheral(PeripheralDevice):
             self.host_rx_queue[ep].clear()
             self._host_tx_queue[ep].clear()
         self.intrusb |= 0x04  # RESET
+        self._update_irq()
 
     def host_send_packet(self, ep: int, data: bytes) -> None:
         """Queue a packet from virtual host to device endpoint OUT/EP0."""
@@ -129,12 +141,14 @@ class UsbMusbPeripheral(PeripheralDevice):
                 self._rx_fifo[0] = bytearray(pkt)
                 self._ep_csr0[0] |= CSR0_RXPKTRDY
                 self.intrtx |= 0x01
+                self._update_irq()
         else:
             if not (self._ep_rxcsr[ep] & RXCSR_RXPKTRDY) and self._host_tx_queue[ep]:
                 pkt = self._host_tx_queue[ep].popleft()
                 self._rx_fifo[ep] = bytearray(pkt)
                 self._ep_rxcsr[ep] |= RXCSR_RXPKTRDY
                 self.intrrx |= (1 << ep)
+                self._update_irq()
 
     def host_pop_packet(self, ep: int) -> bytes | None:
         ep &= 7
@@ -219,21 +233,27 @@ class UsbMusbPeripheral(PeripheralDevice):
             return WriteResult("VEND0", "S")
         if offset == 0x44:
             self.intrtx &= ~(value & 0xFFFF)
+            self._update_irq()
             return WriteResult("INTRTX", "S", "W1C")
         if offset == 0x46:
             self.intrrx &= ~(value & 0xFFFF)
+            self._update_irq()
             return WriteResult("INTRRX", "S", "W1C")
         if offset == 0x48:
             self.intrtxe = value & 0xFFFF
+            self._update_irq()
             return WriteResult("INTRTXE", "S")
         if offset == 0x4A:
             self.intrrxe = value & 0xFFFF
+            self._update_irq()
             return WriteResult("INTRRXE", "S")
         if offset == 0x4C:
             self.intrusb &= ~(value & 0xFF)
+            self._update_irq()
             return WriteResult("INTRUSB", "S", "W1C")
         if offset == 0x50:
             self.intrusbe = value & 0xFF
+            self._update_irq()
             return WriteResult("INTRUSBE", "S")
         if offset == 0x80:
             self._ep_txmaxp[self._ep] = value & 0xFFFF

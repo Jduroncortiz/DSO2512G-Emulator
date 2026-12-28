@@ -14,4 +14,9 @@ if not exist "%NATIVE_BIN%" (
 )
 
 set "PYTHONPATH=%~dp0src"
+if not exist ".venv\Scripts\python.exe" (
+    echo ERROR: Virtual environment not found at %~dp0.venv\Scripts\python.exe
+    pause
+    exit /b 1
+)
 ".venv\Scripts\python.exe" -m dso_emu "%NATIVE_BIN%" --sha256 "%NATIVE_SHA%" --trace-level uart-only --signal sine --gui

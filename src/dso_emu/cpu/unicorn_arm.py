@@ -94,6 +94,9 @@ class UnicornArmEngine(CpuEngine):
         self._stop_requested = False
         self._record_disasm = False
         self._mmio_regions: list[tuple[int, int]] = []
+        self.intc = None  # optional IntcPeripheral for genuine CPSR-gated IRQ delivery
+        self.function_tracer = None  # optional FunctionCallTracer
+        self._irq_vector = 0x00000018
         self._install_hooks()
 
     @property
@@ -154,6 +157,23 @@ class UnicornArmEngine(CpuEngine):
             return
         self._allow_breakpoint = True
         self.total_instructions += 1
+        if self.function_tracer is not None:
+            self.function_tracer.observe(
+                address,
+                int(uc.reg_read(arm_const.UC_ARM_REG_LR)),
+                int(uc.reg_read(arm_const.UC_ARM_REG_R0)),
+            )
+        if self.intc is not None and (self.total_instructions & 0x1FF) == 0 and self.intc.has_pending_irq():
+            cpsr = int(uc.reg_read(arm_const.UC_ARM_REG_CPSR))
+            if (cpsr & 0x80) == 0:  # I-bit clear: firmware genuinely unmasked IRQs
+                # Enter ARM IRQ mode (0x12), mask I-bit (0x80), save SPSR_irq and LR_irq = PC + 4
+                new_cpsr = (cpsr & ~0x1F) | 0x12 | 0x80
+                uc.reg_write(arm_const.UC_ARM_REG_CPSR, new_cpsr)
+                uc.reg_write(arm_const.UC_ARM_REG_SPSR, cpsr)
+                uc.reg_write(arm_const.UC_ARM_REG_LR, (address + 4) & 0xFFFFFFFF)
+                uc.reg_write(arm_const.UC_ARM_REG_PC, self._irq_vector)
+                self.intc.irq_delivery_count += 1
+                return
         if self._record_disasm and self._cs is not None:
             try:
                 code = bytes(uc.mem_read(address, size))

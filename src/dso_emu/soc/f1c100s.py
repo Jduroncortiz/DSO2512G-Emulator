@@ -8,6 +8,7 @@ from dso_emu.bus.memory_bus import MemoryBus
 from dso_emu.display.lcd_controller import VirtualLcdController
 from dso_emu.fpga.v10_fpga import V10FpgaModel
 from dso_emu.input.front_panel import VirtualFrontPanel
+from dso_emu.soc.intc import IRQ_USB_OTG, IntcPeripheral
 from dso_emu.soc.peripherals import (
     CcuPeripheral,
     LradcPeripheral,
@@ -16,7 +17,6 @@ from dso_emu.soc.peripherals import (
     SpiPeripheral,
     TimerWatchdogPeripheral,
     Uart16550Peripheral,
-    UnsupportedPeripheralStub,
 )
 from dso_emu.soc.spi_nor import SpiNorFlashModel
 from dso_emu.soc.usb_musb import SramCtrlPeripheral, UsbMusbPeripheral
@@ -55,11 +55,15 @@ def build_f1c100s_bus(
     uart0 = Uart16550Peripheral(0, on_tx=on_console_tx if console_uart_index == 0 else None)
     uart1 = Uart16550Peripheral(1, on_tx=on_console_tx if console_uart_index == 1 else None)
     uart2 = Uart16550Peripheral(2, on_tx=on_console_tx if console_uart_index == 2 else None)
-    musb = UsbMusbPeripheral()
+    intc = IntcPeripheral()
 
-    intc = UnsupportedPeripheralStub(
-        "INTC", 0x01C20400, 0x400, "Interrupt controller not modeled (native R25-R1 masks IRQ/FIQ)"
-    )
+    def _on_usb_irq(asserted: bool) -> None:
+        if asserted:
+            intc.raise_irq(IRQ_USB_OTG)
+        else:
+            intc.clear_irq(IRQ_USB_OTG)
+
+    musb = UsbMusbPeripheral(on_irq_change=_on_usb_irq)
 
     for dev in (sram_ctrl, ccu, intc, pio, tmr, pwm, lradc, spi0, spi1, uart0, uart1, uart2, musb):
         bus.register(dev)

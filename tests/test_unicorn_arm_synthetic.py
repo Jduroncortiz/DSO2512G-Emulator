@@ -34,7 +34,7 @@ def test_executes_real_arm_instructions_uart_and_unmapped_trap(tmp_path: Path) -
         0x01C20CB0,  # 0x24: literal: WDOG_CTRL
         0x000014AF,  # 0x28: literal: feed key
         0x01C25800,  # 0x2C: literal: UART2 THR
-        0x01C20400,  # 0x30: literal: INTC (unimplemented stub)
+        0x01C204FC,  # 0x30: literal: undocumented INTC offset (must fault strictly)
     )
     fw = tmp_path / "synthetic_arm.bin"
     fw.write_bytes(code)

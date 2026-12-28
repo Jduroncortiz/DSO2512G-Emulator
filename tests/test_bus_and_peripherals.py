@@ -57,8 +57,22 @@ def test_unmapped_mmio_raises_in_strict_mode() -> None:
     assert tracer.unsupported_events[0].op == "UNMAPPED_READ"
 
 
-def test_intc_stub_reports_unsupported() -> None:
-    bus, tracer, _, _ = _make_bus(strict=True)
+def test_intc_enable_pending_vector_and_w1c() -> None:
+    bus, _, _, devs = _make_bus(strict=True)
+    intc = devs["intc"]
+    # Initially no vector pending
+    assert bus.handle_read(0x01C20400, 4, 0x80000400) == 0
+    # Enable IRQ 26 (USB OTG) and raise it
+    bus.handle_write(0x01C20420, 4, 1 << 26, 0x80000404)
+    intc.raise_irq(26)  # type: ignore[attr-defined]
+    assert bus.handle_read(0x01C20400, 4, 0x80000408) == 26 * 4
+    # Masking hides it from vector
+    bus.handle_write(0x01C20430, 4, 1 << 26, 0x8000040C)
+    assert bus.handle_read(0x01C20400, 4, 0x80000410) == 0
+    # Unmask + W1C pending clears it
+    bus.handle_write(0x01C20430, 4, 0, 0x80000414)
+    bus.handle_write(0x01C20410, 4, 1 << 26, 0x80000418)
+    assert bus.handle_read(0x01C20400, 4, 0x8000041C) == 0
+    # Undocumented offset still faults strictly
     with pytest.raises(UnmappedAccessError, match="INTC"):
-        bus.handle_read(0x01C20400, 4, 0x80000400)
-    assert tracer.unsupported_events[-1].peripheral == "INTC"
+        bus.handle_read(0x01C204FC, 4, 0x80000420)

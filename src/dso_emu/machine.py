@@ -62,6 +62,7 @@ class EmulatorMachine:
             console_uart_index=profile.console_uart_index,
         )
         self.cpu = UnicornArmEngine(self.bus, self.tracer)
+        self.cpu.intc = self.devices["intc"]  # type: ignore[assignment]
         self.firmware: Optional[FirmwareImage] = None
         self.last_result: Optional[RunResult] = None
         self.elapsed_wall_s: float = 0.0
