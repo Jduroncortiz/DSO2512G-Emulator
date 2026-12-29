@@ -1,5 +1,5 @@
 @echo off
-REM Launch_Factory_V205.bat — Launch unmodified DSO2512G factory V2.0.5-III in Emulator GUI
+REM Launch_Factory_V205.bat - Launch unmodified DSO2512G factory V2.0.5-III in Emulator GUI
 REM Configure paths via arguments, environment variables, or local\paths.bat (gitignored):
 REM   Launch_Factory_V205.bat "<path-to-stock-body.bin>" ["<optional-4MiB-nor.bin>"]
 cd /d "%~dp0"
@@ -14,7 +14,7 @@ if not "%~2"=="" set "NOR_BIN=%~2"
 if "%STOCK_BIN%"=="" (
     echo ERROR: No stock binary configured.
     echo Usage: Launch_Factory_V205.bat "C:\path\to\DSO2512G_stock_v2.0.5-III_body.bin" ["C:\path\to\nor_4MiB.bin"]
-    echo        Or set STOCK_BIN (and optionally NOR_BIN) in local\paths.bat.
+    echo        Or set STOCK_BIN and optionally NOR_BIN in local\paths.bat.
     exit /b 1
 )
 if not exist "%STOCK_BIN%" (
